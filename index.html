@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>教育データ分析 v15 (ワードクラウド修正版)</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <script src="https://unpkg.com/simple-statistics@7.8.3/dist/simple-statistics.min.js"></script>
+
+    <script>
+    window.TinySegmenter = function() {
+        var patterns = { "[一-龠]h": "H", "[ぁ-ん]h": "I", "[ァ-ヴ]h": "K", "[a-zA-Z]h": "A", "[0-9]h": "N", "default": "O" };
+        this.ctype_ = function(str) {
+            if (/[一-龠]/.test(str)) return "H";
+            if (/[ぁ-ん]/.test(str)) return "I";
+            if (/[ァ-ヴ]/.test(str)) return "K";
+            if (/[a-zA-Z]/.test(str)) return "A";
+            if (/[0-9]/.test(str)) return "N";
+            return "O";
+        }
+        this.segment = function(text) {
+            if (!text) return [];
+            var result = [];
+            var currentType = null;
+            var buffer = "";
+            for (var i = 0; i < text.length; i++) {
+                var c = text.charAt(i);
+                var type = this.ctype_(c);
+                if (type !== currentType && buffer.length > 0) {
+                    if(currentType !== 'O') result.push(buffer);
+                    buffer = "";
+                }
+                if (type !== 'O') buffer += c;
+                currentType = type;
+            }
+            if (buffer.length > 0) result.push(buffer);
+            return result;
+        }
+    };
+    </script>
+
+    <style>
+        body { background: #f8f9fa; font-family: "Helvetica Neue", Arial, sans-serif; }
+        .sidebar { background: #212529; color: #fff; min-height: 100vh; padding: 20px; }
+        .card { border: none; box-shadow: 0 3px 6px rgba(0,0,0,0.05); margin-bottom: 20px; }
+        .log-area { background: #000; color: #0f0; font-family: monospace; font-size: 0.75rem; padding: 10px; height: 100px; overflow-y: auto; border-radius: 4px; }
+        
+        .custom-tabs { display: flex; border-bottom: 2px solid #dee2e6; margin-bottom: 20px; padding-left: 0; list-style: none; }
+        .custom-tab-item { margin-right: 5px; }
+        .custom-tab-link {
+            display: block; padding: 10px 20px; text-decoration: none; color: #495057; background: #e9ecef; border-radius: 5px 5px 0 0; cursor: pointer; font-weight: bold;
+        }
+        .custom-tab-link:hover { background: #dee2e6; }
+        .custom-tab-link.active { background: #0d6efd; color: #fff; }
+        
+        .tab-pane { display: none; } 
+        .tab-pane.active { display: block; animation: fadeIn 0.3s; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+        /* ワードクラウド修正 */
+        #wordCloudCanvas { 
+            position: relative; width: 100%; height: 450px; 
+            background: #fff; overflow: hidden; 
+            border: 1px solid #eee; border-radius: 8px; 
+        }
+        .cloud-word { 
+            position: absolute; line-height: 1.2; white-space: nowrap; 
+            cursor: pointer; transition: 0.2s; 
+            color: #555; font-weight: bold; 
+            font-family: "UD Digi Kyokasho N-R", "Yu Mincho", serif; /* 読みやすいフォント */
+            text-shadow: 1px 1px 0 #fff, -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff; /* 縁取り */
+        }
+        .cloud-word:hover { color: #0d6efd !important; z-index: 100; transform: scale(1.3); }
+    </style>
+</head>
+<body>
+
+<div class="container-fluid">
+    <div class="row">
+        <div class="col-md-2 sidebar">
+            <h5 class="mb-4">📊 分析ツール v15</h5>
+            <small class="text-white-50">ワードクラウド修正版</small>
+            
+            <div class="mb-3 mt-3">
+                <label class="small text-white-50">CSVファイル選択</label>
+                <input type="file" id="csvFile" accept=".csv" multiple class="form-control form-control-sm mb-2">
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="chkShiftJIS">
+                    <label class="form-check-label small" for="chkShiftJIS">文字化け時(Shift-JIS)</label>
+                </div>
+            </div>
+
+            <div id="controls" style="display:none;">
+                <hr class="border-secondary">
+                <label class="small text-white-50">フィルタ</label>
+                <select id="fYear" class="form-select form-select-sm mb-2" onchange="updateDashboard()"></select>
+                <select id="fSchool" class="form-select form-select-sm mb-2" onchange="updateDashboard()"></select>
+                <button onclick="updateDashboard()" class="btn btn-primary btn-sm w-100">分析実行</button>
+            </div>
+            
+            <hr class="border-secondary">
+            <div id="sysLog" class="log-area">待機中...</div>
+        </div>
+
+        <div class="col-md-10 p-4">
+
+            <div id="dashboard" style="display:none;">
+                
+                <ul class="custom-tabs">
+                    <li class="custom-tab-item"><a class="custom-tab-link active" onclick="openTab('tabText', this)">💬 自由記述分析</a></li>
+                    <li class="custom-tab-item"><a class="custom-tab-link" onclick="openTab('tabTrend', this)">📈 経年推移(拡大)</a></li>
+                    <li class="custom-tab-item"><a class="custom-tab-link" onclick="openTab('tabDist', this)">📊 回答分布</a></li>
+                    <li class="custom-tab-item"><a class="custom-tab-link" onclick="openTab('tabTable', this)">🔢 統計データ表</a></li>
+                    <li class="custom-tab-item"><a class="custom-tab-link" onclick="openTab('tabScatter', this)">💠 学校分析</a></li>
+                </ul>
+
+                <div id="tabText" class="tab-pane active">
+                    <div class="row">
+                        <div class="col-md-6">
+                            <div class="card p-3">
+                                <div class="d-flex justify-content-between mb-2">
+                                    <h6>☁️ ワードクラウド (重なり防止)</h6>
+                                    <select id="textYearSelect" class="form-select form-select-sm w-auto" onchange="analyzeText()"></select>
+                                </div>
+                                <div id="wordCloudCanvas"></div>
+                                <div class="small text-muted mt-2">※ 単語をクリックすると、右側に実際の感想が表示されます。</div>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="card p-3" style="height: 530px;">
+                                <h6>🔗 共起ネットワーク (つながり)</h6>
+                                <div id="networkChart" style="height: 450px;"></div>
+                                <div class="small text-muted">※ セットで使われる単語を線で結んでいます。</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row mt-3">
+                        <div class="col-12">
+                            <div class="card p-3">
+                                <h6>実際の記述内容 <span id="selectedWordBadge" class="badge bg-primary ms-2" style="display:none;"></span></h6>
+                                <div class="table-responsive" style="height: 200px; overflow-y: auto;">
+                                    <table class="table table-striped table-hover small mb-0">
+                                        <thead class="table-light"><tr><th width="20%">学校・学年</th><th>感想・意見</th></tr></thead>
+                                        <tbody id="textListBody">
+                                            <tr><td colspan="2" class="text-center text-muted py-3">上のワードクラウドの単語をクリックしてください。</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="tabTrend" class="tab-pane">
+                    <div class="card p-3">
+                        <div class="d-flex justify-content-between">
+                            <h5>項目別スコアの経年比較 (拡大表示: 3.0〜3.8)</h5>
+                        </div>
+                        <div id="chartTrend" style="height: 550px;"></div>
+                    </div>
+                </div>
+
+                <div id="tabDist" class="tab-pane">
+                    <div class="card p-3">
+                        <h5>回答分布 (100%積み上げ)</h5>
+                        <div id="chartDist" style="height: 550px;"></div>
+                    </div>
+                </div>
+
+                <div id="tabTable" class="tab-pane">
+                    <div id="statsTableContainer"></div>
+                </div>
+
+                <div id="tabScatter" class="tab-pane">
+                    <div class="card p-3">
+                        <h5>学校別ポートフォリオ (環境 vs 学習)</h5>
+                        <div id="chartScatter" style="height: 500px;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- 設定 ---
+    const COLS_ANALYZE = {
+        audio_in: ["先生の音声", "音声はよく聞こえ", "音声受信"],
+        audio_out: ["自分の音声", "伝わ", "音声送信"],
+        visual: ["資料", "見やすい", "画面"],
+        support: ["サポート", "トラブル", "支援"],
+        engage: ["熱心", "取り組め", "意欲"],
+        goal: ["目標", "めあて"],
+        interest: ["興味", "関心"],
+        growth: ["成長", "実感", "向上"],
+        peer: ["話し合い", "対話", "交流"],
+        ask: ["質問", "要望"],
+        understand: ["説明", "理解しやすい"], 
+        comp_level: ["理解度", "どのくらいですか"] 
+    };
+
+    const COLS_META = { ts: ["タイムスタンプ", "日時"], school: ["学校", "School"] };
+    
+    const LABELS = {
+        audio_in: "音声(受信)", audio_out: "音声(送信)", visual: "資料視認", support: "対面支援",
+        engage: "熱心さ", goal: "目標設定", interest: "興味関心", growth: "成長実感",
+        peer: "対話活動", ask: "質問しやすさ", understand: "説明理解", comp_level: "自己理解度"
+    };
+
+    // 不要語リスト
+    const IGNORE_WORDS = new Set([
+        "て", "に", "を", "は", "が", "の", "と", "で", "も", "し", "た", "さ", "よ", "ね", "か",
+        "です", "ます", "した", "こと", "もの", "ある", "いる", "よう", "ので", "から", "ため",
+        "など", "ない", "あり", "する", "した", "いい", "良い", "授業", "遠隔", "特になし", "なし", "ん",
+        "回答", "自分", "先生", "人", "時", "とき", "思い", "思っ", "てい", "なかっ", "ませ", "でし",
+        "たい", "たら", "れ", "られ", "くださ", "頂き", "いただき", "もら", "行っ", "なり", "なっ", "なけれ",
+        "だけ", "ばかり", "しか", "まで", "より", "ほど", "くらい", "ぐらい", "という", "って", "おり",
+        "あっ", "その", "この", "あの", "どの", "これ", "それ", "あれ", "どれ", "また", "まだ", "もう",
+        "とても", "すごく", "かなり", "まあ", "少し", "ちょっと", "やっぱり", "やはり", "について", "対面",
+        "う", "く", "へ", "ね", "ま", "み"
+    ]);
+
+    let rawData = [];
+    let cleanData = [];
+    let detectedMap = {};
+
+    function log(msg) {
+        const el = document.getElementById('sysLog');
+        el.innerHTML += `<div>> ${msg}</div>`;
+        el.scrollTop = el.scrollHeight;
+    }
+
+    window.openTab = function(tabId, linkEl) {
+        document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
+        document.querySelectorAll('.custom-tab-link').forEach(el => el.classList.remove('active'));
+        document.getElementById(tabId).classList.add('active');
+        linkEl.classList.add('active');
+        window.dispatchEvent(new Event('resize'));
+    }
+
+    document.getElementById('csvFile').addEventListener('change', (e) => {
+        const files = e.target.files;
+        if (!files.length) return;
+        rawData = [];
+        const isShift = document.getElementById('chkShiftJIS').checked;
+        const encoding = isShift ? "Shift-JIS" : "UTF-8";
+        log("読込開始...");
+        let loaded = 0;
+        Array.from(files).forEach(file => {
+            Papa.parse(file, {
+                header: true, skipEmptyLines: true, encoding: encoding,
+                complete: (res) => {
+                    log(`📄 ${file.name}: ${res.data.length}行`);
+                    rawData = rawData.concat(res.data);
+                    loaded++;
+                    if(loaded === files.length) processData();
+                }
+            });
+        });
+    });
+
+    function processData() {
+        if(rawData.length === 0) return;
+        const headers = Object.keys(rawData[0]);
+        detectedMap = {};
+        const findCol = (keywords) => headers.find(h => keywords.some(w => h.includes(w)));
+        Object.keys(COLS_META).forEach(k => detectedMap[k] = findCol(COLS_META[k]));
+        Object.keys(COLS_ANALYZE).forEach(k => detectedMap[k] = findCol(COLS_ANALYZE[k]));
+        const lastColName = headers[headers.length - 1];
+        log(`📝 記述列: ${lastColName}`);
+
+        cleanData = rawData.map(row => {
+            const d = {};
+            const ts = row[detectedMap.ts];
+            if(ts && new Date(ts).toString() !== 'Invalid Date') {
+                const date = new Date(ts);
+                d.year = (date.getMonth()+1 < 4 ? date.getFullYear()-1 : date.getFullYear()) + "年度";
+            } else { d.year = "不明"; }
+            d.school = row[detectedMap.school] || "不明";
+            d.text = row[lastColName];
+            Object.keys(COLS_ANALYZE).forEach(k => {
+                const colName = detectedMap[k];
+                d[k] = colName ? parseScore(row[colName], k) : null;
+            });
+            return d;
+        });
+        initFilters();
+    }
+
+    function parseScore(val, key) {
+        if (val === undefined || val === null || val === "") return null;
+        let s = String(val).trim();
+        s = s.replace(/[０-９％]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+        if (key === 'comp_level') {
+            if (s.includes("80") || s.includes("８０")) return 4;
+            if (s.includes("50") || s.includes("５０")) return 3;
+            if (s.includes("30") || s.includes("３０")) return (s.includes("未満") || s.includes("以下")) ? 1 : 2;
+            if (s.includes("20") || s.includes("10") || s.includes("0%")) return 1;
+        }
+        const match = s.match(/^(\d)/);
+        if (match) {
+            let n = parseFloat(match[1]);
+            return n > 4 ? 4 : (n < 1 ? 1 : n);
+        }
+        if (s.includes("どちらか") || s.includes("あまり") || s.includes("やや")) {
+            return (s.includes("ない") || s.includes("思わない") || s.includes("にくい") || s.includes("不満")) ? 2 : 3;
+        }
+        if (s.includes("思わない") || s.includes("ない") || s.includes("悪い") || s.includes("不可")) return 1;
+        if (s.includes("そう思う") || s.includes("よい") || s.includes("良い") || s.includes("見やすい") || s.includes("聞こえる")) return 4;
+        return null; 
+    }
+
+    function initFilters() {
+        const mkOpt = (id, k) => {
+            const el = document.getElementById(id);
+            el.innerHTML = '<option value="all">全て</option>';
+            [...new Set(cleanData.map(d=>d[k]))].sort().forEach(v => {
+                if(v!=="不明") el.innerHTML += `<option value="${v}">${v}</option>`;
+            });
+        };
+        mkOpt('fYear', 'year');
+        mkOpt('fSchool', 'school');
+        const txtSel = document.getElementById('textYearSelect');
+        txtSel.innerHTML = "";
+        [...new Set(cleanData.map(d=>d.year))].sort().forEach(v => {
+             if(v!=="不明") txtSel.innerHTML += `<option value="${v}">${v}</option>`;
+        });
+        document.getElementById('controls').style.display = 'block';
+        updateDashboard();
+        if(txtSel.options.length > 0) analyzeText();
+    }
+
+    function updateDashboard() {
+        const fY = document.getElementById('fYear').value;
+        const fS = document.getElementById('fSchool').value;
+        const data = cleanData.filter(d => (fY==="all" || d.year===fY) && (fS==="all" || d.school===fS));
+        if(data.length === 0) return;
+        document.getElementById('dashboard').style.display = 'block';
+        if(document.getElementById('chartTrend')) drawTrend(cleanData, fS);
+        if(document.getElementById('chartDist')) drawDist(data);
+        if(document.getElementById('statsTableContainer')) drawStatsTable(data);
+        if(document.getElementById('chartScatter')) drawScatter(data);
+        if(document.getElementById('chartCorr')) drawCorr(data);
+    }
+
+    // --- テキスト分析 (衝突判定付きワードクラウド) ---
+    function analyzeText() {
+        const year = document.getElementById('textYearSelect').value;
+        const data = cleanData.filter(d => d.year === year && d.text && d.text.trim() !== "" && d.text !== "特になし");
+        
+        if(data.length === 0) {
+            document.getElementById('wordCloudCanvas').innerHTML = "<div class='text-muted p-3'>データなし</div>";
+            return;
+        }
+
+        const segmenter = new Intl.Segmenter("ja", { granularity: "word" });
+        const wordCounts = {};
+        const wordPairs = {};
+
+        data.forEach(d => {
+            const cleanTxt = d.text.replace(/[！-／：-＠［-｀｛-～、。]/g, " ");
+            const words = [];
+            for (const seg of segmenter.segment(cleanTxt)) {
+                if (seg.isWordLike) {
+                    const w = seg.segment;
+                    const isHiragana = /^[ぁ-んー]+$/.test(w);
+                    if (!IGNORE_WORDS.has(w) && !/^[0-9]+$/.test(w)) {
+                        if (w.length >= 2 && (!isHiragana || w.length >= 3)) {
+                            words.push(w);
+                            wordCounts[w] = (wordCounts[w] || 0) + 1;
+                        }
+                    }
+                }
+            }
+            for(let i=0; i<words.length-1; i++) {
+                const pair = [words[i], words[i+1]].sort().join("-");
+                if(words[i] !== words[i+1]) wordPairs[pair] = (wordPairs[pair] || 0) + 1;
+            }
+        });
+
+        const sortedWords = Object.entries(wordCounts).sort((a, b) => b[1] - a[1]).slice(0, 40); // Top 40
+        const topWordsSet = new Set(sortedWords.map(p => p[0]));
+
+        // 1. ワードクラウド描画 (重なり防止)
+        const container = document.getElementById('wordCloudCanvas');
+        container.innerHTML = "";
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        const colors = ['#007bff', '#6610f2', '#6f42c1', '#e83e8c', '#dc3545', '#fd7e14', '#ffc107', '#28a745', '#20c997', '#17a2b8'];
+        const placedWords = []; // {left, top, right, bottom}
+
+        sortedWords.forEach((item, i) => {
+            const word = item[0];
+            const count = item[1];
+            const span = document.createElement('span');
+            span.innerText = word;
+            span.className = 'cloud-word';
+            // サイズ調整
+            const fontSize = Math.min(16 + (count * 2), 50);
+            span.style.fontSize = fontSize + 'px';
+            span.style.color = colors[i % colors.length];
+            span.onclick = () => filterTextList(year, word);
+            
+            // 一旦配置してサイズ計測
+            span.style.visibility = 'hidden';
+            container.appendChild(span);
+            const w = span.offsetWidth;
+            const h = span.offsetHeight;
+
+            // 衝突判定配置
+            let bestLeft = 0, bestTop = 0;
+            let placed = false;
+            
+            // ランダム試行 (最大50回)
+            for(let attempt=0; attempt<50; attempt++) {
+                const l = Math.random() * (width - w - 20) + 10;
+                const t = Math.random() * (height - h - 20) + 10;
+                
+                // 衝突チェック
+                let collision = false;
+                for(const p of placedWords) {
+                    if (l < p.right && l + w > p.left && t < p.bottom && t + h > p.top) {
+                        collision = true;
+                        break;
+                    }
+                }
+                
+                if(!collision) {
+                    bestLeft = l; bestTop = t;
+                    placed = true;
+                    break;
+                }
+            }
+
+            if(placed) {
+                span.style.left = bestLeft + 'px';
+                span.style.top = bestTop + 'px';
+                span.style.visibility = 'visible';
+                placedWords.push({left: bestLeft, top: bestTop, right: bestLeft + w, bottom: bestTop + h});
+            } else {
+                // 配置失敗なら削除 (重なるよりマシ)
+                container.removeChild(span);
+            }
+        });
+
+        // 2. ネットワーク図
+        const edges = [];
+        const nodeCounts = {};
+        Object.entries(wordPairs).forEach(([pair, count]) => {
+            const [w1, w2] = pair.split("-");
+            if(topWordsSet.has(w1) && topWordsSet.has(w2) && count > 1) {
+                edges.push({source: w1, target: w2, weight: count});
+                nodeCounts[w1] = (nodeCounts[w1] || 0) + 1;
+                nodeCounts[w2] = (nodeCounts[w2] || 0) + 1;
+            }
+        });
+
+        const nodes = Object.keys(nodeCounts);
+        if(nodes.length === 0) {
+            document.getElementById('networkChart').innerHTML = "<div class='text-center p-5 text-muted'>十分なつながりがありません</div>";
+            return;
+        }
+
+        const r = 1;
+        const nodeX = [], nodeY = [], nodeText = [], nodeSize = [];
+        const edgeX = [], edgeY = [];
+
+        nodes.forEach((node, i) => {
+            const angle = (i / nodes.length) * 2 * Math.PI;
+            const x = r * Math.cos(angle);
+            const y = r * Math.sin(angle);
+            nodeX.push(x); nodeY.push(y); nodeText.push(node);
+            nodeSize.push(wordCounts[node] * 1.5 + 10);
+
+            edges.forEach(edge => {
+                if(edge.source === node) {
+                    const tIdx = nodes.indexOf(edge.target);
+                    const tx = r * Math.cos((tIdx / nodes.length) * 2 * Math.PI);
+                    const ty = r * Math.sin((tIdx / nodes.length) * 2 * Math.PI);
+                    edgeX.push(x, tx, null);
+                    edgeY.push(y, ty, null);
+                }
+            });
+        });
+
+        const edgeTrace = { x: edgeX, y: edgeY, mode: 'lines', line: { width: 1, color: '#ccc' }, hoverinfo: 'none' };
+        const nodeTrace = { x: nodeX, y: nodeY, mode: 'markers+text', text: nodeText, textposition: 'top center', marker: { size: nodeSize, color: '#17a2b8' }, hoverinfo: 'text' };
+
+        Plotly.newPlot('networkChart', [edgeTrace, nodeTrace], {
+            showlegend: false, xaxis: {visible:false}, yaxis: {visible:false}, margin: {l:10, r:10, b:10, t:10}
+        }, {responsive:true});
+    }
+
+    function filterTextList(year, word) {
+        const tbody = document.getElementById('textListBody');
+        tbody.innerHTML = "";
+        const badge = document.getElementById('selectedWordBadge');
+        badge.style.display = 'inline-block';
+        badge.innerText = `絞り込み: "${word}"`;
+
+        const targets = cleanData.filter(d => {
+            if (d.year !== year) return false;
+            if (!d.text || !d.text.includes(word)) return false;
+            return true;
+        });
+
+        targets.slice(0, 100).forEach(d => {
+            let txt = d.text.replaceAll(word, `<span class="bg-warning fw-bold">${word}</span>`);
+            tbody.innerHTML += `<tr><td><small class="text-muted">${d.school}</small></td><td>${txt}</td></tr>`;
+        });
+    }
+
+    // --- グラフ描画 ---
+    function drawTrend(allData, selectedSchool) {
+        let data = selectedSchool === "all" ? allData : allData.filter(d => d.school === selectedSchool);
+        const years = [...new Set(data.map(d=>d.year))].sort();
+        if(years.length === 0) return;
+        const traces = [];
+        Object.keys(COLS_ANALYZE).forEach(k => {
+            const yVals = years.map(y => {
+                const sub = data.filter(d => d.year === y).map(d => d[k]).filter(v => v !== null);
+                return sub.length ? ss.mean(sub) : null;
+            });
+            if(yVals.some(v => v !== null)) traces.push({ x: years, y: yVals, name: LABELS[k], mode: 'lines+markers', line:{width:3} });
+        });
+        Plotly.newPlot('chartTrend', traces, { title: '', yaxis: {title: '平均スコア', range:[3.0, 3.8]}, hovermode: 'x unified' }, {responsive:true});
+    }
+
+    function drawStatsTable(data) {
+        const container = document.getElementById('statsTableContainer');
+        container.innerHTML = "";
+        const years = [...new Set(data.map(d => d.year))].sort();
+        years.forEach(year => {
+            const subData = data.filter(d => d.year === year);
+            let html = `<div class="card mb-4"><div class="card-header bg-light fw-bold">📅 ${year} (n=${subData.length})</div><div class="table-responsive"><table class="table table-bordered table-striped mb-0 text-center table-hover"><thead class="table-primary"><tr><th>項目名</th><th>平均</th><th>中央値</th><th>最頻値</th><th>標準偏差</th></tr></thead><tbody>`;
+            Object.keys(COLS_ANALYZE).forEach(k => {
+                const vals = subData.map(d => d[k]).filter(v => v !== null);
+                if(vals.length === 0) return;
+                html += `<tr><td class="text-start fw-bold">${LABELS[k]}</td><td>${ss.mean(vals).toFixed(2)}</td><td>${ss.median(vals)}</td><td>${ss.mode(vals)}</td><td>${ss.standardDeviation(vals).toFixed(2)}</td></tr>`;
+            });
+            html += `</tbody></table></div></div>`;
+            container.innerHTML += html;
+        });
+    }
+
+    function drawDist(data) {
+        const traces = []; const colors = ['#dc3545', '#fd7e14', '#ffc107', '#0d6efd'];
+        [1, 2, 3, 4].forEach((score, i) => {
+            const x = [], y = [];
+            Object.keys(COLS_ANALYZE).forEach(k => {
+                const vals = data.map(d => d[k]).filter(v => v !== null);
+                if(vals.length) { x.push(LABELS[k]); y.push((vals.filter(v=>Math.round(v)===score).length/vals.length)*100); }
+            });
+            traces.push({ x: x, y: y, name: score, type: 'bar', marker: {color: colors[i]} });
+        });
+        Plotly.newPlot('chartDist', traces, { barmode: 'stack', height: 550, yaxis:{range:[0,100]}, margin: {b:100} }, {responsive:true});
+    }
+
+    function drawScatter(data) {
+        const schools = [...new Set(data.map(d=>d.school))];
+        const x=[], y=[], txt=[], sz=[];
+        const envKeys = Object.keys(COLS_ANALYZE).slice(0, 4);
+        const lrnKeys = Object.keys(COLS_ANALYZE).slice(4);
+        schools.forEach(s => {
+            if(s==="不明") return;
+            const sub = data.filter(d=>d.school===s);
+            const ev = ss.mean(sub.flatMap(d=>envKeys.map(k=>d[k])).filter(v=>v!==null));
+            const ln = ss.mean(sub.flatMap(d=>lrnKeys.map(k=>d[k])).filter(v=>v!==null));
+            if(ev && ln) { x.push(ev); y.push(ln); txt.push(s); sz.push(sub.length); }
+        });
+        Plotly.newPlot('chartScatter', [{ x:x, y:y, text:txt, mode:'markers+text', textposition:'top center', marker:{size:sz.map(s=>Math.min(s/2, 30)), color:'#17a2b8'} }], { xaxis:{title:'環境'}, yaxis:{title:'学習'} }, {responsive:true});
+    }
+
+    function drawCorr(data) {
+        const keys = Object.keys(COLS_ANALYZE);
+        const z = [];
+        keys.forEach(k1 => {
+            const row = [];
+            keys.forEach(k2 => {
+                const v1=[], v2=[];
+                data.forEach(d=>{ if(d[k1]!==null && d[k2]!==null){ v1.push(d[k1]); v2.push(d[k2]); }});
+                row.push(v1.length>5 ? ss.sampleCorrelation(v1, v2) : 0);
+            });
+            z.push(row);
+        });
+        Plotly.newPlot('chartCorr', [{ z:z, x:keys.map(k=>LABELS[k]), y:keys.map(k=>LABELS[k]), type:'heatmap', colorscale:'RdBu', zmin:-1, zmax:1 }], {margin:{b:120}}, {responsive:true});
+    }
+</script>
+
+</body>
+</html>
